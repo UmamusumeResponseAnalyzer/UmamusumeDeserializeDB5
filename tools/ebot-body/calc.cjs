@@ -187,7 +187,7 @@ function main() {
     for (const sty of styles) {
       eb.S0.crs = cid; eb.S0.sty = sty;
       const SO = eb.soloSetup();
-      if (!SO) { meta.warnings = meta.warnings || []; meta.warnings.push('no course ' + cid); continue; }
+      if (!SO) throw new Error('无法初始化赛道 ' + cid + ' 跑法 ' + sty);
       const b = {}; const r = {};
       let skipped = 0;
       for (const id of all) {
@@ -206,7 +206,9 @@ function main() {
             const vals = (d && d.pts ? d.pts.map((p) => p[2]) : []).filter((x) => Number.isFinite(x));
             if (vals.length) r[id] = [Math.round(Math.min(...vals) * 100) / 100, Math.round(Math.max(...vals) * 100) / 100];
           }
-        } catch (e) { /* 单技能失败跳过 */ }
+        } catch (e) {
+          throw new Error(`赛道 ${cid} 跑法 ${sty} 技能 ${id} 计算失败`, { cause: e });
+        }
       }
       body[cid][sty] = b; range[cid][sty] = r;
       if (skipped) meta.skipped = (meta.skipped || 0) + skipped;

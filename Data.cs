@@ -15,8 +15,8 @@ namespace UmamusumeDeserializeDB5
         public bool UseTw { get; set; }
         public string StoryDataPath { get; set; } = string.Empty;
         public string TwStoryDataPath { get; set; } = string.Empty;
-        // 是否在生成主数据时一并抓取 Ebot 站点数据包（skill_course_factor.br / skill_champion_meeting.br）
-        public bool UseEbot { get; set; } = true;
+        public string EbotBodySource { get; set; } = string.Empty;
+        public string EbotSimulatorPath { get; set; } = string.Empty;
 
         public static DataConfig Load(bool validatePaths = true)
         {

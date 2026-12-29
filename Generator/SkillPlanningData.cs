@@ -8,6 +8,8 @@ namespace UmamusumeDeserializeDB5.Generator;
 
 internal static class SkillPlanningDataGenerator
 {
+    internal const string FileName = "skill_planning.br";
+
     public static void Generate(string masterPath, string outputDirectory)
     {
         using var connection = new SQLiteConnection(new SQLiteConnectionStringBuilder
@@ -119,7 +121,7 @@ internal static class SkillPlanningDataGenerator
             HintDiscounts = new Dictionary<int, int> { [1] = 10, [2] = 20, [3] = 30, [4] = 35, [5] = 40 }
         };
         Directory.CreateDirectory(outputDirectory);
-        using var stream = File.Create(Path.Combine(outputDirectory, "skill_planning.br"));
+        using var stream = File.Create(Path.Combine(outputDirectory, FileName));
         using var compressed = new BrotliStream(stream, CompressionLevel.SmallestSize);
         using var writer = new StreamWriter(compressed, new UTF8Encoding(false));
         writer.Write(JsonConvert.SerializeObject(output));

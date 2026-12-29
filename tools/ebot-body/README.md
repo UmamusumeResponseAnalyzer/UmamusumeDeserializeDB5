@@ -6,7 +6,7 @@
 ## 依赖
 
 - Node ≥ 18（脚本用 `vm`、`URL`、`Process.Start("node")` 由 DB5 调用）
-- 输入三份文件，全部来自站点抓取，不需要浏览器：
+- 在 `appsettings.json` 中将 `EbotBodySource` 设为 `simulator`，用 `EbotSimulatorPath` 指定包含以下三份文件的本地目录。工具会执行快照中的代码，运行前应确认脚本来源并审阅内容。
   - `--html` `database.html` 原文（含 ENG 与 UI 两段内联脚本）
   - `--core` `EBD["dbCore"]` 脚本（技能表）
   - `--sim`  `EBD["dbSim"]` 脚本（赛道与支援卡数据）
@@ -37,18 +37,14 @@ node tools/ebot-body/calc.cjs --html database.html --core dbCore.js --sim dbSim.
 
 同步步骤：
 
-1. 用无头浏览器或直接抓 `database.html`，确认 ENG / UI 仍是内联 `<script>`。若被改成外链
-   `<script src=...>`，把 `loadBlocks` 的识别改成按 `EBD` 键从脚本里取，并同步 DB5
-   `EbotData.TryBuildSimulatorBodyAsync` 里的预检字符串。
+1. 检查本地 `database.html` 中的 ENG / UI 是否仍是内联 `<script>`。若结构变化，先核对快照内容，再调整 `loadBlocks` 读取方式。
 2. 若 `dbSimPro` 的 return 语句变了，更新 `calc.cjs` 里的 `MARK` 常量。注入点必须在
    `dbSimPro` 函数体内、return 之前，否则 `spec/soloSetup/S0/pkIndex` 不在作用域。
 3. 改完先跑 `--check`，再跑单赛道，抽查 3–5 个技能与站点模拟器显示值是否一致
    （站点：`database.html#sim/<赛道>/<跑法>`，点「加技能」看单独马身）。
-4. DB5 侧同步改 `EbotData.cs` 的预检字符串，避免站点改版后还去调 node。
 
 ## 已知边界
 
 - 面板固定为站点默认：速度 2200 / 耐力 0 / 力量 1700 / 根性 1200 / 智力 1600。
-- 模拟器列表有 109301211（命の火花）等进化技能，但没有 415011（急之舞）；
-  插件对缺失的进化技能回退到基础技能并在表格标注「进化数据缺」。
+- 适性不符、不能发动的技能不会写入。单个技能计算异常会终止生成并报告赛道、跑法和技能 ID。
 - 评分不在本工具范围内：站点技能页的评分来自 `db/<cid>.js` 预计算表，DB5 仍从那里取。

@@ -13,11 +13,9 @@ namespace UmamusumeDeserializeDB5.Generator
     /// 抓取 Ebot 站点（ebot-uma.cn）的预计算数据，生成 skill_course_factor.br 与 skill_champion_meeting.br。
     /// 站点无 API：赛道/技能/档位在 shot.html 引用的脚本（EBD["spData"]），因子与继承 id 在同页的
     /// EBD["studScoreData"]；database.html 引用的脚本里 EBD["dbCore"] 给技能表、EBD["dbSim"] 给 ref 表；
-    /// 马身在 db/&lt;courseId&gt;.js（JSONP）。
-    /// 文件名与页面顺序都会变，一律按 EBD 键定位；找不到就报错，不做静默降级。
-    /// 每次运行都重新抓取，不做本地缓存。
+    /// 评分在 db/&lt;courseId&gt;.js（JSONP）。马身与浮动按配置取同一份预计算数据或本地模拟器结果。
     /// </summary>
-    internal static class EbotData
+    internal sealed record EbotData(byte[] CourseFactor, byte[] ChampionMeeting)
     {
         public const string COURSE_FACTOR_FILE = "skill_course_factor.br";
         public const string CHAMPION_MEETING_FILE = "skill_champion_meeting.br";
@@ -27,31 +25,51 @@ namespace UmamusumeDeserializeDB5.Generator
         static readonly string[] Styles = ["逃", "先", "差", "追"];
         const string DbcMarker = "window.__dbc(";
 
-        public static async Task<bool> GenerateAsync(string outputDir)
+        // 先在同一卷写完两份临时文件，第二份替换失败时还原第一份。
+        public void WriteTo(string outputDir)
         {
-            if (!Data.Config.UseEbot)
-            {
-                AnsiConsole.MarkupLine("[grey]Ebot 数据包已跳过（appsettings.json -> UseEbot = false）[/]");
-                return false;
-            }
-
+            var course = Path.Combine(outputDir, COURSE_FACTOR_FILE);
+            var meeting = Path.Combine(outputDir, CHAMPION_MEETING_FILE);
+            var staging = Directory.CreateDirectory(Path.Combine(outputDir, $".ebot-{Guid.NewGuid():N}"));
+            var first = Path.Combine(staging.FullName, COURSE_FACTOR_FILE);
+            var second = Path.Combine(staging.FullName, CHAMPION_MEETING_FILE);
+            var previous = Path.Combine(staging.FullName, "previous.br");
             try
             {
-                await GenerateCoreAsync(outputDir);
-                return true;
+                File.WriteAllBytes(first, CourseFactor);
+                File.WriteAllBytes(second, ChampionMeeting);
+                bool replace = File.Exists(course);
+                if (replace)
+                    File.Replace(first, course, previous);
+                else
+                    File.Move(first, course);
+                try
+                {
+                    File.Move(second, meeting, overwrite: true);
+                }
+                catch
+                {
+                    if (replace)
+                        File.Move(previous, course, overwrite: true);
+                    else
+                        File.Delete(course);
+                    throw;
+                }
             }
-            catch (Exception e)
+            finally
             {
-                AnsiConsole.MarkupLine($"[yellow]{Markup.Escape($"Ebot 数据包生成失败：{e.Message}")}[/]");
-                AnsiConsole.MarkupLine("[yellow]已跳过 Ebot 数据包，主数据生成继续[/]");
-                return false;
+                staging.Delete(recursive: true);
             }
         }
 
-        static async Task GenerateCoreAsync(string outputDir)
+        public static async Task<EbotData> GenerateAsync()
         {
             var sw = Stopwatch.StartNew();
-            Directory.CreateDirectory(outputDir);
+            var source = Data.Config.EbotBodySource;
+            if (source is not ("precomputed" or "simulator"))
+                throw new InvalidOperationException("EbotBodySource 必须指定为 precomputed 或 simulator");
+            if (source == "simulator" && string.IsNullOrWhiteSpace(Data.Config.EbotSimulatorPath))
+                throw new InvalidOperationException("选择 simulator 时须指定已审阅的本地快照目录 EbotSimulatorPath");
 
             using var http = CreateHttpClient();
 
@@ -65,7 +83,7 @@ namespace UmamusumeDeserializeDB5.Generator
             if (version.Length == 0)
                 throw new InvalidOperationException("spData 缺少版本号 v");
 
-            var (refMap, seasons, dbHtml, dbCoreSource, dbSimSource) = await FetchDatabaseAsync(http);
+            var (refMap, seasons) = await FetchDatabaseAsync(http);
             AnsiConsole.MarkupLine($"[grey]站点版本 {Markup.Escape(version)}，spData 来自 {Markup.Escape(spUrl)}[/]");
 
             var up = ((JArray)sp["up"]!).Select(u => (string)u[0]!).ToList();
@@ -87,27 +105,26 @@ namespace UmamusumeDeserializeDB5.Generator
             // skill_course_factor = 当期大赛 + 竞技场，只含档位
             var cfCids = up.Concat(jjc).Distinct().ToList();
             var coursePkg = BuildCourseFactor(sp, shotData, refMap, seasons, spSource, version, cfCids, up, jjc);
-            var cfPath = Path.Combine(outputDir, COURSE_FACTOR_FILE);
-            SaveBr(cfPath, coursePkg);
 
             // skill_champion_meeting = 当期大赛 + 往期大赛(G1)，只含马身
             var cmCids = up.Concat(g1).Distinct().ToList();
             var cmCourses = new JArray(((JArray)sp["courses"]!)
                 .Where(c => cmCids.Contains((string)c[0]!))
                 .Select(c => c.DeepClone()));
-            var meetingPkg = await BuildChampionMeetingAsync(
-                http, cmCids, cmCourses, version, up, g1, dbHtml, dbCoreSource, dbSimSource);
-            var cmPath = Path.Combine(outputDir, CHAMPION_MEETING_FILE);
-            SaveBr(cmPath, meetingPkg);
+            var meetingPkg = await BuildChampionMeetingAsync(http, cmCids, cmCourses, version, up, g1, source);
+            // 同一个站点版本可以生成多批，宿主同时核对版本和两包的生成时间。
+            var builtAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture);
+            coursePkg["meta"]!["builtAt"] = builtAt;
+            meetingPkg["meta"]!["builtAt"] = builtAt;
+            var result = new EbotData(EncodeBr(coursePkg), EncodeBr(meetingPkg));
+            result.SelfCheck(cfCids, seasons.Count);
 
-            SelfCheck(cfPath, cmPath, cfCids, cmCids, seasons.Count);
-
-            sw.Stop();
             AnsiConsole.MarkupLine(
-                $"[green]Ebot 数据包完成[/] 技能 {meetingPkg["meta"]!["skillCount"]} / 赛季技能 {seasons.Count} / " +
-                $"{COURSE_FACTOR_FILE} 赛道 {cfCids.Count}（大赛 {up.Count} + 竞技场 {jjc.Count}）{new FileInfo(cfPath).Length} B / " +
-                $"{CHAMPION_MEETING_FILE} 赛道 {((JArray)meetingPkg["meta"]!["courses"]!).Count}（目标 {cmCids.Count}）{new FileInfo(cmPath).Length} B / " +
+                $"[green]Ebot 数据包完成[/] 马身来源 {source} / 技能 {meetingPkg["meta"]!["skillCount"]} / 赛季技能 {seasons.Count} / " +
+                $"{COURSE_FACTOR_FILE} 赛道 {cfCids.Count}（大赛 {up.Count} + 竞技场 {jjc.Count}）{result.CourseFactor.Length} B / " +
+                $"{CHAMPION_MEETING_FILE} 赛道 {((JArray)meetingPkg["meta"]!["courses"]!).Count}（目标 {cmCids.Count}）{result.ChampionMeeting.Length} B / " +
                 $"{sw.Elapsed.TotalSeconds:F1}s");
+            return result;
         }
 
         // ---------- 抓取 ----------
@@ -116,8 +133,6 @@ namespace UmamusumeDeserializeDB5.Generator
         {
             var handler = new HttpClientHandler
             {
-                // 站点证书链异常
-                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
                 AutomaticDecompression = System.Net.DecompressionMethods.All
             };
             var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(TimeoutSeconds) };
@@ -129,7 +144,8 @@ namespace UmamusumeDeserializeDB5.Generator
         static async Task<string> FetchTextAsync(HttpClient http, string url)
         {
             using var resp = await http.GetAsync(url);
-            resp.EnsureSuccessStatusCode();
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException($"获取 {url} 失败：HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}", null, resp.StatusCode);
             return Encoding.UTF8.GetString(await resp.Content.ReadAsByteArrayAsync());
         }
 
@@ -138,14 +154,15 @@ namespace UmamusumeDeserializeDB5.Generator
             HttpClient http, string pageHtml, params string[] keys)
         {
             var found = new Dictionary<string, (string Text, string Url)>();
+            var origin = new Uri(BaseUrl);
             foreach (var src in FindScriptSrcs(pageHtml))
             {
                 if (found.Count == keys.Length)
                     break;
-                if (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                    src.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                var uri = new Uri(origin, src);
+                if (!origin.IsBaseOf(uri))
                     continue;
-                var url = new Uri(new Uri(BaseUrl), src).ToString();
+                var url = uri.AbsoluteUri;
                 var text = await FetchTextAsync(http, url);
                 foreach (var key in keys)
                 {
@@ -165,8 +182,7 @@ namespace UmamusumeDeserializeDB5.Generator
 
         static string EbdMarker(string key) => "[\"" + key + "\"]=";
 
-        static async Task<(Dictionary<string, long> RefMap, Dictionary<string, string> Seasons,
-            string Html, string CoreSource, string SimSource)> FetchDatabaseAsync(HttpClient http)
+        static async Task<(Dictionary<string, long> RefMap, Dictionary<string, string> Seasons)> FetchDatabaseAsync(HttpClient http)
         {
             var html = await FetchTextAsync(http, BaseUrl + "database.html");
 
@@ -194,114 +210,46 @@ namespace UmamusumeDeserializeDB5.Generator
             if (seasons.Count == 0)
                 throw new InvalidOperationException("dbCore.skills 第 9 列没有赛季标记，站点结构可能已变化");
 
-            return (map, seasons, html, packs["dbCore"].Text, packs["dbSim"].Text);
+            return (map, seasons);
         }
 
-        /// <summary>
-        /// 调 tools/ebot-body/calc.cjs，用站点模拟器引擎离线算每赛道每跑法的单独马身。
-        /// 失败或 Node 不可用时返回 null，调用方回退到站点预计算表（db/&lt;cid&gt;.js）。
-        /// </summary>
-        static async Task<JObject?> TryBuildSimulatorBodyAsync(
-            List<string> courseIds, string dbHtml, string coreSource, string simSource)
+        // 只有显式选择模拟器时，才将已审阅的本地快照交给 Node。
+        static async Task<JObject> BuildSimulatorBodyAsync(List<string> courseIds)
         {
             var tool = Path.Combine(AppContext.BaseDirectory, "tools", "ebot-body", "calc.cjs");
             if (!File.Exists(tool))
+                throw new FileNotFoundException("缺少 Ebot 模拟器脚本", tool);
+            var psi = new ProcessStartInfo("node")
             {
-                AnsiConsole.MarkupLine("[yellow]找不到 tools/ebot-body/calc.cjs，马身沿用站点预计算表[/]");
-                return null;
-            }
-            // 站点改版检测：ENG/UI 两段内联脚本是计算引擎的锚点，缺失就不要调 node 了
-            if (!dbHtml.Contains("const ENG = (() =>", StringComparison.Ordinal)
-                || !dbHtml.Contains("function soloOf(", StringComparison.Ordinal))
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.Environment.Remove("NODE_OPTIONS");
+            psi.Environment.Remove("NODE_PATH");
+            psi.ArgumentList.Add(tool);
+            foreach (var (option, name) in new[] { ("--html", "database.html"), ("--core", "dbCore.js"), ("--sim", "dbSim.js") })
             {
-                AnsiConsole.MarkupLine("[yellow]database.html 里找不到计算引擎标记（const ENG / soloOf），站点结构可能已变化，马身沿用预计算表[/]");
-                return null;
+                var file = Path.Combine(Data.Config.EbotSimulatorPath, name);
+                if (!File.Exists(file))
+                    throw new FileNotFoundException("缺少 Ebot 模拟器本地快照文件", file);
+                psi.ArgumentList.Add(option);
+                psi.ArgumentList.Add(file);
             }
 
-            var dir = Path.Combine(Path.GetTempPath(), "ebot-body-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
+            var output = Path.Combine(Path.GetTempPath(), $"ebot-body-{Guid.NewGuid():N}.json");
+            foreach (var arg in new[] { "--courses", string.Join(",", courseIds), "--out", output })
+                psi.ArgumentList.Add(arg);
             try
             {
-                var htmlPath = Path.Combine(dir, "database.html");
-                var corePath = Path.Combine(dir, "dbCore.js");
-                var simPath = Path.Combine(dir, "dbSim.js");
-                var outPath = Path.Combine(dir, "body.json");
-                await File.WriteAllTextAsync(htmlPath, dbHtml);
-                await File.WriteAllTextAsync(corePath, coreSource);
-                await File.WriteAllTextAsync(simPath, simSource);
-
-                var psi = new ProcessStartInfo("node")
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                // 用户全局的 NODE_OPTIONS/NODE_PATH（如 --loader ts-node/esm）会被子进程继承，
-                // 导致 node 还没执行脚本就报 ERR_MODULE_NOT_FOUND；工具本身不依赖它们。
-                psi.Environment.Remove("NODE_OPTIONS");
-                psi.Environment.Remove("NODE_PATH");
-                foreach (var arg in new[]
-                {
-                    tool, "--html", htmlPath, "--core", corePath, "--sim", simPath,
-                    "--courses", string.Join(",", courseIds), "--out", outPath
-                })
-                    psi.ArgumentList.Add(arg);
-
-                using var proc = Process.Start(psi);
-                if (proc is null)
-                {
-                    AnsiConsole.MarkupLine("[yellow]无法启动 node，马身沿用站点预计算表[/]");
-                    return null;
-                }
-                // 实时转发工具输出（每赛道一行进度），同时收集完整日志
-                var stdoutLines = new System.Collections.Concurrent.ConcurrentQueue<string>();
-                var stderrText = new System.Text.StringBuilder();
-                proc.OutputDataReceived += (_, e) =>
-                {
-                    if (e.Data is null)
-                        return;
-                    stdoutLines.Enqueue(e.Data);
-                    if (e.Data.StartsWith('[') || e.Data.StartsWith("courses=") || e.Data.StartsWith("ok:"))
-                        AnsiConsole.MarkupLine($"[grey]{Markup.Escape(e.Data)}[/]");
-                };
-                proc.ErrorDataReceived += (_, e) =>
-                {
-                    if (e.Data is not null)
-                        lock (stderrText) stderrText.AppendLine(e.Data);
-                };
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
+                using var proc = Process.Start(psi) ?? throw new InvalidOperationException("未能启动 Node");
                 await proc.WaitForExitAsync();
-                proc.WaitForExit(); // 等异步输出投递完毕
-                var stdout = string.Join(Environment.NewLine, stdoutLines);
-                var stderr = stderrText.ToString();
-                if (proc.ExitCode != 0 || !File.Exists(outPath))
-                {
-                    // 终端会截断长错误，完整 stderr 落盘再看
-                    var logPath = Path.Combine(Path.GetTempPath(), "ebot-body-error.log");
-                    await File.WriteAllTextAsync(logPath, string.Join(
-                        Environment.NewLine,
-                        $"exit={proc.ExitCode}",
-                        $"node={NodeVersion()}",
-                        "--- stdout ---", stdout,
-                        "--- stderr ---", stderr));
-                    AnsiConsole.MarkupLine($"[yellow]模拟器马身计算失败（{proc.ExitCode}），完整日志：{Markup.Escape(logPath)}[/]");
-                    foreach (var line in stderr.Split('\n').Take(12))
-                        AnsiConsole.MarkupLine($"[yellow]  {Markup.Escape(line.TrimEnd())}[/]");
-                    return null;
-                }
-                AnsiConsole.MarkupLine($"[grey]{Markup.Escape(stdout.Trim())}[/]");
-                return JObject.Parse(await File.ReadAllTextAsync(outPath));
-            }
-            catch (Exception e)
-            {
-                AnsiConsole.MarkupLine($"[yellow]模拟器马身计算不可用：{Markup.Escape(e.Message)}[/]");
-                return null;
+                if (proc.ExitCode != 0)
+                    throw new InvalidOperationException($"Ebot 模拟器计算失败，退出码 {proc.ExitCode}");
+                return JObject.Parse(await File.ReadAllTextAsync(output));
             }
             finally
             {
-                try { Directory.Delete(dir, true); } catch { }
+                File.Delete(output);
             }
         }
 
@@ -452,7 +400,6 @@ namespace UmamusumeDeserializeDB5.Generator
                 ["schema"] = 1,
                 ["kind"] = "skill_course_factor",
                 ["sourceVersion"] = version,
-                ["builtAt"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
                 ["sourceHash"] = Sha256Hex(spSource)[..16],
                 ["upcoming"] = upcoming,
                 ["tiers"] = new JObject
@@ -460,7 +407,7 @@ namespace UmamusumeDeserializeDB5.Generator
                     ["upcoming"] = new JArray(upCids),
                     ["jjc"] = new JArray(jjcCids)
                 },
-                ["note"] = "只含档位（per.t/k/r，457 技能×4 跑法），覆盖当期大赛与竞技场；不含马身"
+                ["note"] = "档位按技能表顺序，每技能 4 跑法，覆盖当期大赛与竞技场"
             };
 
             return new JObject
@@ -479,7 +426,7 @@ namespace UmamusumeDeserializeDB5.Generator
         static async Task<JObject> BuildChampionMeetingAsync(
             HttpClient http, List<string> cids, JArray courses, string version,
             List<string> upCids, List<string> g1Cids,
-            string dbHtml, string dbCoreSource, string dbSimSource)
+            string source)
         {
             var raws = new Dictionary<string, string>();
             var fetchedAt = new JObject();
@@ -504,7 +451,7 @@ namespace UmamusumeDeserializeDB5.Generator
 
             // 只对站点真有马身数据的赛道跑模拟器，省掉 404 赛道的无效计算
             var availCids = cids.Where(c => raws.ContainsKey(c)).ToList();
-            var simBody = await TryBuildSimulatorBodyAsync(availCids, dbHtml, dbCoreSource, dbSimSource);
+            var simBody = source == "simulator" ? await BuildSimulatorBodyAsync(availCids) : null;
 
             var body = new JObject();
             var score = new JObject();
@@ -515,8 +462,8 @@ namespace UmamusumeDeserializeDB5.Generator
             {
                 var db = ParseJsonp(raws[cid], cid);
                 var ids = db.Properties().Select(p => p.Name).ToList();
-                if (ids.Count < 500)
-                    throw new InvalidOperationException($"{cid}: 技能数异常少（{ids.Count}），疑似抓到错误页面");
+                if (ids.Count == 0)
+                    throw new InvalidDataException($"{cid} 的技能表为空");
                 if (skillCount is null)
                     skillCount = ids.Count;
                 else if (skillCount != ids.Count)
@@ -570,18 +517,21 @@ namespace UmamusumeDeserializeDB5.Generator
                     }
                 }
 
-                // 马身与浮动优先用模拟器口径；评分仍来自站点预计算表
-                body[cid] = simBody?["body"]?[cid] is JObject simB ? simB : b;
+                if (simBody is not null)
+                {
+                    b = simBody["body"]?[cid] as JObject ?? throw new InvalidDataException($"模拟器缺少 {cid} 马身");
+                    g = simBody["range"]?[cid] as JObject ?? throw new InvalidDataException($"模拟器缺少 {cid} 浮动区间");
+                }
+                body[cid] = b;
                 score[cid] = s;
-                range[cid] = simBody?["range"]?[cid] is JObject simR ? simR : g;
+                range[cid] = g;
             }
 
             if (simBody is not null)
-                skillCount = (simBody["body"] as JObject)?.Properties().FirstOrDefault()?.Value?["0"] is JObject first
-                    ? first.Count
-                    : skillCount;
+                skillCount = (int?)simBody["meta"]?["skills"] ?? throw new InvalidDataException("模拟器缺少技能总数");
 
-            var engineHash = "sha256:" + Sha256Hex(string.Join("\n", availCids.Select(c => raws[c])))[..32];
+            var engineHash = "sha256:" + Sha256Hex(simBody?.ToString(Formatting.None)
+                ?? string.Join("\n", availCids.Select(c => raws[c])))[..32];
 
             var meta = new JObject
             {
@@ -589,14 +539,13 @@ namespace UmamusumeDeserializeDB5.Generator
                 ["kind"] = "skill_champion_meeting",
                 ["sourceVersion"] = version,
                 ["engineHash"] = engineHash,
-                ["builtAt"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ"),
                 ["fetchedAt"] = fetchedAt,
                 ["sourceUrls"] = new JArray(availCids.Select(c => (JToken)(BaseUrl + "db/" + c + ".js"))),
                 ["courses"] = new JArray(availCids),
                 ["missing"] = new JArray(missing),
                 ["styles"] = new JArray(Styles),
                 ["skillCount"] = skillCount,
-                ["bodySource"] = simBody is null ? "periodic(db js)" : "simulator",
+                ["bodySource"] = source,
                 ["panel"] = new JObject
                 {
                     ["sp"] = 2200, ["po"] = 1700, ["gu"] = 1200, ["wi"] = 1600, ["st"] = "perCourse"
@@ -640,11 +589,8 @@ namespace UmamusumeDeserializeDB5.Generator
 
         // ---------- 落盘与自检 ----------
 
-        static void SaveBr(string path, JToken token)
-        {
-            var json = token.ToString(Formatting.None);
-            File.WriteAllBytes(path, CompressBrotli(Encoding.UTF8.GetBytes(json)));
-        }
+        static byte[] EncodeBr(JToken token)
+            => CompressBrotli(Encoding.UTF8.GetBytes(token.ToString(Formatting.None)));
 
         static byte[] CompressBrotli(byte[] input)
         {
@@ -654,53 +600,51 @@ namespace UmamusumeDeserializeDB5.Generator
             return Brotli.Compress(input);
         }
 
-        static JToken ReadBr(string path)
-            => JToken.Parse(Encoding.UTF8.GetString(Brotli.Decompress(File.ReadAllBytes(path))));
+        static JToken ReadBr(byte[] bytes)
+            => JToken.Parse(Encoding.UTF8.GetString(Brotli.Decompress(bytes)));
 
-        static void SelfCheck(string cfPath, string cmPath, List<string> cfCids, List<string> cmCids, int seasonCount)
+        void SelfCheck(List<string> cfCids, int seasonCount)
         {
-            var cf = ReadBr(cfPath);
+            var cf = ReadBr(CourseFactor);
             var per = (JObject)cf["per"]!;
-            if (per.Count != cfCids.Count)
-                throw new InvalidOperationException($"自检失败：per 数量 {per.Count} != 档位赛道数 {cfCids.Count}");
+            if (per.Count == 0 || per.Count != cfCids.Count)
+                throw new InvalidDataException($"自检失败：per 数量 {per.Count}，期望 {cfCids.Count}");
+            var skills = (JArray)cf["skills"]!;
+            var skillIds = skills.Select(x => (int)x[0]!).ToHashSet();
+            if (skillIds.Count == 0 || skillIds.Count != skills.Count)
+                throw new InvalidDataException("档位表技能 ID 为空或不唯一");
+            var length = skills.Count * Styles.Length;
             foreach (var cid in cfCids)
-                if (((string?)per[cid]!["t"])?.Length != 1828)
-                    throw new InvalidOperationException($"自检失败：{cid} 的 per.t 长度不是 1828");
+                if (((string?)per[cid]!["t"])?.Length != length)
+                    throw new InvalidDataException($"自检失败：{cid} 的 per.t 长度应为 {length}");
 
             // 赛季必须落进档位包，且至少一个季节技能能在档位技能表里找到
             var seasons = cf["seasons"] as JObject
                 ?? throw new InvalidOperationException("自检失败：skill_course_factor 缺少 seasons");
             if (seasons.Count != seasonCount)
                 throw new InvalidOperationException($"自检失败：seasons 数量 {seasons.Count} != {seasonCount}");
-            var skillIds = ((JArray)cf["skills"]!).Select(x => (long)x[0]!).ToHashSet();
-            var inTable = seasons.Properties().Count(p => long.TryParse(p.Name, out var sid) && skillIds.Contains(sid));
+            var inTable = seasons.Properties().Count(p => int.TryParse(p.Name, out var sid) && skillIds.Contains(sid));
             if (inTable == 0)
                 throw new InvalidOperationException("自检失败：seasons 里没有一个季节技能落在档位技能表内");
 
-            var cm = ReadBr(cmPath);
+            var cm = ReadBr(ChampionMeeting);
             var body = (JObject)cm["body"]!;
             var bodyCids = body.Properties().Select(p => p.Name).ToList();
             if (bodyCids.Count == 0)
                 throw new InvalidOperationException("自检失败：马身包没有赛道");
-            // 模拟器口径下每赛道技能数可能不同，只要求每个跑法有足够数据
+            // 赛道与跑法会过滤不适用的技能，不使用固定的技能数量。
             foreach (var cid in bodyCids)
                 for (int st = 0; st < 4; st++)
                 {
                     var slot = body[cid]![st.ToString()] as JObject;
-                    if (slot is null || slot.Count < 300)
+                    if (slot is null || slot.Count == 0)
                         throw new InvalidOperationException($"自检失败：{cid}/style{st} 马身数据不足（{slot?.Count ?? 0}）");
+                    if (cm["range"]?[cid]?[st.ToString()] is not JObject ranges)
+                        throw new InvalidDataException($"自检失败：{cid}/style{st} 缺少浮动区间");
+                    foreach (var r in ranges.Properties())
+                        if (r.Value is not JArray pair || pair.Count != 2 || (double)pair[0]! > (double)pair[1]!)
+                            throw new InvalidDataException($"自检失败：{cid}/style{st}/{r.Name} 浮动区间无效");
                 }
-        }
-
-        static string NodeVersion()
-        {
-            try
-            {
-                var psi = new ProcessStartInfo("node", "--version") { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-                using var p = Process.Start(psi);
-                return p is null ? "unknown" : p.StandardOutput.ReadToEnd().Trim();
-            }
-            catch { return "unavailable"; }
         }
 
         static string Sha256Hex(string text)

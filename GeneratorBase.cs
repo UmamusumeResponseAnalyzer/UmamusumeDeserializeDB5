@@ -5,6 +5,8 @@ namespace UmamusumeDeserializeDB5
 {
     internal class GeneratorBase
     {
+        internal static HashSet<string> GeneratedFiles { get; } = [];
+
         public void Save(string filename, object content, bool typename = false)
         {
             Directory.CreateDirectory("./json/");
@@ -28,6 +30,7 @@ namespace UmamusumeDeserializeDB5
                 text = JsonConvert.SerializeObject(content);
             }
             File.WriteAllBytes(@$"./{filename}.br", Brotli.Compress(Encoding.UTF8.GetBytes(text)));
+            GeneratedFiles.Add($"{filename}.br");
             File.WriteAllText(@$"./json/{filename}.json", JsonConvert.SerializeObject(JsonConvert.DeserializeObject(text), Formatting.Indented));
         }
     }
