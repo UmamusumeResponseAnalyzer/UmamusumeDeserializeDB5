@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using Spectre.Console;
 using System.Diagnostics;
 using System.IO.Compression;
@@ -10,72 +10,93 @@ namespace UmamusumeDeserializeDB5
 {
     public static class UmamusumeDeserializeDB5
     {
-        public async static Task Main(string[] args)
+        public static async Task<int> Main(string[] args)
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            try
+            {
+                await Generate(args);
+                return 0;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(e);
+                return 1;
+            }
+        }
+
+        private static async Task Generate(string[] args)
         {
             if (args.Length == 3 && args[0] == "--skill-planning")
             {
                 SkillPlanningDataGenerator.Generate(args[1], args[2]);
                 return;
             }
-            var sw = new Stopwatch();
-            sw.Start();
-            Console.OutputEncoding = Encoding.UTF8;
+            if (args.Length is 1 or 2 && args[0] == "--ebot")
+            {
+                Data.Config = DataConfig.Load(validatePaths: false);
+                var target = args.Length == 2 ? Path.GetFullPath(args[1]) : Path.GetFullPath("./output/ja-JP");
+                (await EbotData.GenerateAsync()).WriteTo(target);
+                return;
+            }
+            if (args.Length != 0)
+                throw new ArgumentException("用法：UmamusumeDeserializeDB5 [--skill-planning <master.mdb> <输出目录> | --ebot [输出目录]]");
+            var sw = Stopwatch.StartNew();
+            Data.Initialize();
 
             Directory.CreateDirectory("./output/ja-JP/");
+            var ebot = await EbotData.GenerateAsync();
             Directory.SetCurrentDirectory("./output/ja-JP/");
             new CardName().Generate();
             var stories = new Events().Generate();
-            var jpMaleEvents = await new NewEvents().Generate(stories);
-            NewEvents.TrainerIsMale = !NewEvents.TrainerIsMale;
-            var jpFemaleEvents = await new NewEvents().Generate(stories);
-            new SkillDataMgr().Generate();
-            SkillPlanningDataGenerator.Generate(Data.MDB_JP_FILEPATH, Directory.GetCurrentDirectory());
-            new ClimaxItems().Generate();
-            new TalentSkillSet().Generate();
-            new FactorIds().Generate();
-            new SkillUpgradeSpecialityGenerator().Generate();
-            new SuccessionRelation().Generate();
-            new WinSaddle().Generate();
-            using (var ms = new MemoryStream())
-            {
-                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
-                {
-                    foreach (var i in Directory.EnumerateFiles("./", "*.br", SearchOption.TopDirectoryOnly))
-                    {
-                        zip.CreateEntryFromFile(i, Path.GetFileName(i));
-                    }
-                }
-                File.WriteAllBytes(@$"../日版数据v{DateTime.Now:yyMMddHHmmss}.zip", ms.ToArray());
-            }
+            var jpMaleEvents = await new NewEvents(trainerIsMale: true).Generate(stories);
+            var jpFemaleEvents = await new NewEvents(trainerIsMale: false).Generate(stories);
+            Package("日版", Data.MDB_JP_FILEPATH, ebot);
 
-            Directory.CreateDirectory("../../output/zh-TW/");
-            Directory.SetCurrentDirectory("../../output/zh-TW/");
-            Data.UseTw();
-            new CardName().Generate();
-            await new NewEvents().Generate(stories, jpFemaleEvents);
-            NewEvents.TrainerIsMale = !NewEvents.TrainerIsMale;
-            await new NewEvents().Generate(stories, jpMaleEvents);
-            new SkillDataMgr().Generate();
-            SkillPlanningDataGenerator.Generate(Data.MDB_TW_FILEPATH, Directory.GetCurrentDirectory());
-            new ClimaxItems().Generate();
-            new TalentSkillSet().Generate();
-            new FactorIds().Generate();
-            new SkillUpgradeSpecialityGenerator().Generate();
-            new SuccessionRelation().Generate();
-            new WinSaddle().Generate();
-            using (var ms = new MemoryStream())
+            if (Data.Config.UseTw)
             {
-                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true))
-                {
-                    foreach (var i in Directory.EnumerateFiles("./", "*.br", SearchOption.TopDirectoryOnly))
-                    {
-                        zip.CreateEntryFromFile(i, Path.GetFileName(i));
-                    }
-                }
-                File.WriteAllBytes(@$"../台版数据v{DateTime.Now:yyMMddHHmmss}.zip", ms.ToArray());
+                Directory.CreateDirectory("../../output/zh-TW/");
+                Directory.SetCurrentDirectory("../../output/zh-TW/");
+                Data.UseTw();
+                new CardName().Generate();
+                await new NewEvents(trainerIsMale: true).Generate(stories, jpMaleEvents);
+                await new NewEvents(trainerIsMale: false).Generate(stories, jpFemaleEvents);
+                Package("台版", Data.MDB_TW_FILEPATH, ebot);
+            }
+            else
+            {
+                AnsiConsole.MarkupLine("[yellow]已跳过台版数据生成 (appsettings.json -> UseTw = false)[/]");
             }
             sw.Stop();
             AnsiConsole.WriteLine($"总用时: {sw.Elapsed.TotalSeconds} 秒");
+        }
+
+        private static void Package(string language, string database, EbotData ebot)
+        {
+            var output = Directory.GetCurrentDirectory();
+            new SkillDataMgr().Generate();
+            SkillPlanningDataGenerator.Generate(database, output);
+            new ClimaxItems().Generate();
+            new TalentSkillSet().Generate();
+            new FactorIds().Generate();
+            new SkillUpgradeSpecialityGenerator().Generate();
+            new SuccessionRelation().Generate();
+            new WinSaddle().Generate();
+            ebot.WriteTo(output);
+
+            // 输出目录允许保留用户文件。只收录本批生成的资源，日版的 events.br 也不会混入台版。
+            var files = GeneratorBase.GeneratedFiles;
+            files.Add(SkillPlanningDataGenerator.FileName);
+            files.Add(EbotData.COURSE_FACTOR_FILE);
+            files.Add(EbotData.CHAMPION_MEETING_FILE);
+            using var ms = new MemoryStream();
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                foreach (var path in files)
+                    zip.CreateEntryFromFile(path, Path.GetFileName(path));
+            }
+            File.WriteAllBytes($"../{language}数据v{DateTime.Now:yyMMddHHmmss}.zip", ms.ToArray());
+            files.Clear();
         }
     }
 

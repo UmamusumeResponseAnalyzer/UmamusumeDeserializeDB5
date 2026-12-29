@@ -1,9 +1,12 @@
-﻿using UmamusumeResponseAnalyzer.Entities;
+using UmamusumeResponseAnalyzer.Entities;
 
 namespace UmamusumeDeserializeDB5.Generator
 {
     internal class CardName : GeneratorBase
     {
+        // 与 correctedEventNames.txt 同目录，CSV 格式：每行 "角色id,简写"
+        const string NicknamesPath = "../../nicknames.txt";
+
         public void Generate()
         {
             var list = new List<BaseName>();
@@ -18,6 +21,8 @@ namespace UmamusumeDeserializeDB5.Generator
             list.AddRange(Data.JP.TextData.Where(x => x.id == 170).Select(x => new BaseName(x.index, x.text)));
             list.AddRange(Data.JP.SupportCardData.Select(x => new SupportCardName(x.id, Data.JP.TextData.First(y => y.category == 76 && y.index == x.id).text, x.command_id, x.chara_id)));
             list.AddRange(Data.JP.TextData.Where(x => x.id == 5).Select(x => new UmaName(x.index, x.text)));
+
+            var nicknames = LoadNicknames();
 
             foreach (var i in list)
             {
@@ -34,190 +39,101 @@ namespace UmamusumeDeserializeDB5.Generator
                     bn.Nickname = InShort(bn.Id);
                 }
 
-                string InShort(long id) => id switch
+                string InShort(long id)
                 {
-                    1001 => "特别",
-                    1002 => "铃鹿",
-                    1003 => "帝王",
-                    1004 => "司机",
-                    1005 => "富士",
-                    1006 => "小栗",
-                    1007 => "金船",
-                    1008 => "伏特",
-                    1009 => "大和",
-                    1010 => "大树",
-                    1011 => "草上",
-                    1012 => "亚马",
-                    1013 => "麦昆",
-                    1014 => "神鹰",
-                    1015 => "好歌",
-                    1016 => "白仁",
-                    1017 => "皇帝",
-                    1018 => "气槽",
-                    1019 => "数码",
-                    1020 => "青云",
-                    1021 => "玉藻",
-                    1022 => "美妙",
-                    1023 => "大头",
-                    1024 => "重炮",
-                    1025 => "茶座",
-                    1026 => "波旁",
-                    1027 => "赖恩",
-                    1028 => "菱曙",
-                    1029 => "雪美",
-                    1030 => "米浴",
-                    1031 => "风神",
-                    1032 => "速子",
-                    1033 => "织姬",
-                    1034 => "稻荷",
-                    1035 => "奖券",
-                    1036 => "神宫",
-                    1037 => "闪耀",
-                    1038 => "卡莲",
-                    1039 => "川上",
-                    1040 => "金城",
-                    1041 => "进王",
-                    1042 => "采珠",
-                    1043 => "新光",
-                    1044 => "东商",
-                    1045 => "溪流",
-                    1046 => "寄子",
-                    1047 => "荒漠",
-                    1048 => "佐敦",
-                    1049 => "庆典",
-                    1050 => "大进",
-                    1051 => "西野",
-                    1052 => "春丽",
-                    1053 => "青竹",
-                    1054 => "微光",
-                    1055 => "周日",
-                    1056 => "福来",
-                    1057 => "ＣＢ",
-                    1058 => "怒涛",
-                    1059 => "多伯",
-                    1060 => "内恰",
-                    1061 => "圣王",
-                    1062 => "诗歌",
-                    1063 => "生野",
-                    1064 => "善信",
-                    1065 => "太阳",
-                    1066 => "涡轮",
-                    1067 => "光钻",
-                    1068 => "北黑",
-                    1069 => "千代",
-                    1070 => "天狼",
-                    1071 => "尔丹",
-                    1072 => "八重",
-                    1073 => "鹤丸",
-                    1074 => "光明",
-                    1075 => "谋勇",
-                    1076 => "桂冠",
-                    1077 => "成田",
-                    1078 => "也文",
-                    1079 => "狂怒",   // 狂怒乐章
-                    1080 => "创升",   // Transcend
-                    1081 => "希望",   // 希望之城
-                    1082 => "北飞",
-                    1083 => "吉兆",
-                    1084 => "谷野",
-                    1085 => "红宝",
-                    1086 => "高峰",
-                    1087 => "真弓",
-                    1088 => "皇冠",
-                    1089 => "高尚",
-                    1090 => "极峰",
-                    1091 => "强击",
-                    1092 => "烈焰",   // 烈焰快驹
-                    1093 => "凯斯",
-                    1094 => "宝穴",
-                    1095 => "信念",
-                    1096 => "莫名",   // 莫名其妙
-                    1097 => "往昔",   // 爱如往昔
-                    1098 => "小林",
-                    1099 => "北港",
-                    1100 => "奇锐",
-                    1101 => "参孙",
-                    1102 => "万籁",
-                    1103 => "莱斯",
-                    1104 => "葛城",
-                    1105 => "新宇",
-                    1106 => "奇宝",
-                    1107 => "舞城",
-                    1108 => "大锤",
-                    1109 => "莱茵",
-                    1110 => "西沙",
-                    1111 => "救主",   // 空中救主G
-                    1112 => "勇敢",   // 勇敢的心
-                    1113 => "火神",
-                    1114 => "景致",   // 迷人景致
-                    1115 => "巨匠",
-                    1116 => "贵妇",
-                    1117 => "芭蕾",  // 凯旋芭蕾
-                    1118 => "爱慕",  // 爱慕槽
-                    1119 => "梦旅",
-                    1120 => "金镇",
-                    1121 => "多旺",
-                    1124 => "吹波",
-                    1126 => "千岁",
-                    1127 => "超常",   // 超常骏骥
-                    1128 => "防爆",   // 防爆装束
-                    1129 => "杏目",
-                    1130 => "旺紫",   // 旺紫丁
-                    1131 => "放声",   // 放声欢呼
-                    1132 => "唯爱",   // 唯独爱你
-                    1133 => "创世",   // 创世驹
-                    1134 => "金花",   // 机伶金花
-                    1135 => "旅程",   // 黄金旅程
-                    1136 => "红色",  // 红色梦想
-                    1137 => "神业",
-                    1138 => "太子",
-                    1139 => "娱乐",
-                    1140 => "洛林", // 洛林軍歌
-                    1141 => "神威", // 神威启示
-                    1142 => "标志", // 标志名驹
-                    1143 => "比萨", // 比萨胜驹
-                    1144 => "玫瑰", // 玫瑰帝国
-                    1145 => "统治", // 统治地位
-                    1146 => "乐透",
-                    1148 => "领衔",
-                    1149 => "蝴蝶",
-                    1153 => "玛莲",
-                    2001 => "米可",
-                    2002 => "糖衣",
-                    2003 => "蚕茧",
-                    2004 => "望族",
-                    2005 => "卓芙",
-                    2006 => "里格",
-                    2007 => "索诺",
-                    2008 => "ST2",
-                    101 or 9001 => "绿帽",
-                    102 or 9002 => "理事",
-                    103 or 9003 => "记者",
-                    104 or 9004 => "桐生",
-                    9005 or 9007 => "庸医",
-                    106 or 9006 => "理子",
-                    107 or 9007 => "井上",
-                    108 or 9008 => "B95",
-                    9040 => "女神",   // 红女神会作为人头单独出现
-                    9041 => "蓝神",
-                    9042 => "黄神",
-                    9043 => "佐岳",
-                    111 or 9044 => "凉花",
-                    9045 => "砂糖",
-                    9046 => "蓝登",
-                    9047 => "老登",
-                    9048 => "红登",
-                    9049 => "塔克",
-                    9050 => "健子",
-                    9051 => "潭泉", // 潭泉芳华
-                    9052 => "吾妻",
-                    _ => throw new Exception($"有新的id{id}需要手动添加简写")
-                };
+                    if (nicknames.TryGetValue(id, out var shortName) && !string.IsNullOrWhiteSpace(shortName))
+                    {
+                        return shortName;
+                    }
+                    throw new InvalidOperationException(BuildMissingNicknameReport(id));
+                }
             }
 
             Save("names", list, true);
         }
 
+        Dictionary<long, string> LoadNicknames()
+        {
+            var map = new Dictionary<long, string>();
+            if (!File.Exists(NicknamesPath))
+            {
+                throw new FileNotFoundException(
+                    $"缺少短名字表 {Path.GetFullPath(NicknamesPath)}（应与 correctedEventNames.txt 放在同一目录）");
+            }
+
+            var badLines = new List<string>();
+            foreach (var line in File.ReadAllLines(NicknamesPath))
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+                var parts = line.Split(',');
+                if (parts.Length != 2 || !long.TryParse(parts[0].Trim(), out var id) || string.IsNullOrWhiteSpace(parts[1]))
+                {
+                    badLines.Add(line);
+                    continue;
+                }
+                map[id] = parts[1].Trim();
+            }
+
+            if (badLines.Count > 0)
+            {
+                throw new InvalidOperationException(
+                    $"{Path.GetFullPath(NicknamesPath)} 有 {badLines.Count} 行格式不对（应为 \"角色id,简写\"）：\n  " +
+                    string.Join("\n  ", badLines.Take(5)));
+            }
+            return map;
+        }
+
+        // 短名字缺失时，从 master.mdb 的 text_data 里找出完整日文名，方便直接补 txt
+        string BuildMissingNicknameReport(long id)
+        {
+            var fullName = LookupFullName(id, out var source);
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"短名字缺失：id={id}");
+            if (fullName != null)
+            {
+                sb.AppendLine($"  master.mdb 日文全名: {fullName}（text_data id={source}，index={id}）");
+                sb.AppendLine($"  修复方式: 在 {Path.GetFullPath(NicknamesPath)} 追加一行 \"{id},简写\" 后重跑。");
+            }
+            else
+            {
+                sb.AppendLine("  master.mdb 里也查不到该 id：已尝试 text_data id=5（马娘）与 id=170（NPC），以及 9001-9099 → 101-199 的映射。");
+                sb.AppendLine($"  修复方式: 确认 id={id} 是否为新角色；确认后在 {Path.GetFullPath(NicknamesPath)} 追加一行 \"{id},简写\"。");
+            }
+            return sb.ToString();
+        }
+
+        string? LookupFullName(long id, out string source)
+        {
+            var uma = Data.JP.TextData.FirstOrDefault(x => x.id == 5 && x.index == id);
+            if (uma != null)
+            {
+                source = "5";
+                return uma.text;
+            }
+
+            // 9001-9099 这类 NPC id 在 text_data 里是 101-199
+            if (id is >= 9001 and <= 9099)
+            {
+                var mapped = id - 9000 + 100;
+                var npc = Data.JP.TextData.FirstOrDefault(x => x.id == 170 && x.index == mapped);
+                if (npc != null)
+                {
+                    source = $"170（index {mapped}）";
+                    return npc.text;
+                }
+            }
+
+            var direct = Data.JP.TextData.FirstOrDefault(x => x.id == 170 && x.index == id);
+            if (direct != null)
+            {
+                source = "170";
+                return direct.text;
+            }
+
+            source = string.Empty;
+            return null;
+        }
     }
 }
 
