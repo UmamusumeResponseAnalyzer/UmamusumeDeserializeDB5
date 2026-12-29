@@ -12,9 +12,9 @@ namespace UmamusumeDeserializeDB5
 
         public string JpDbPath { get; set; } = string.Empty;
         public string TwDbPath { get; set; } = string.Empty;
-        // 是否适用台服数据的开关，有台服数据时需要设为true
-        public bool UseTw { get; set; } = false;
+        public bool UseTw { get; set; }
         public string StoryDataPath { get; set; } = string.Empty;
+        public string TwStoryDataPath { get; set; } = string.Empty;
         // 是否在生成主数据时一并抓取 Ebot 站点数据包（skill_course_factor.br / skill_champion_meeting.br）
         public bool UseEbot { get; set; } = true;
 
@@ -42,23 +42,24 @@ namespace UmamusumeDeserializeDB5
 
             // 校验配置中引用的文件路径（一次收集所有错误，避免用户多次试错）
             var missing = new List<string>();
-            if (string.IsNullOrWhiteSpace(config.JpDbPath))
-                missing.Add("JpDbPath 未配置");
-            else if (!File.Exists(config.JpDbPath))
-                missing.Add($"JpDbPath 指定的文件不存在: {config.JpDbPath}");
-
-            if (config.UseTw)
+            string Resolve(string key, string path, bool isDirectory = false)
             {
-                if (string.IsNullOrWhiteSpace(config.TwDbPath))
-                    missing.Add("TwDbPath 未配置 (UseTw = true)");
-                else if (!File.Exists(config.TwDbPath))
-                    missing.Add($"TwDbPath 指定的文件不存在: {config.TwDbPath}");
+                if (string.IsNullOrWhiteSpace(path))
+                    missing.Add($"{key} 未配置");
+                else if (!(isDirectory ? Directory.Exists(path) : File.Exists(path)))
+                    missing.Add($"{key} 指定的路径不存在: {path}");
+                else
+                    return Path.GetFullPath(path);
+                return path;
             }
 
-            if (string.IsNullOrWhiteSpace(config.StoryDataPath))
-                missing.Add("StoryDataPath 未配置");
-            else if (!Directory.Exists(config.StoryDataPath))
-                missing.Add($"StoryDataPath 指定的目录不存在: {config.StoryDataPath}");
+            config.JpDbPath = Resolve(nameof(JpDbPath), config.JpDbPath);
+            config.StoryDataPath = Resolve(nameof(StoryDataPath), config.StoryDataPath, isDirectory: true);
+            if (config.UseTw)
+            {
+                config.TwDbPath = Resolve(nameof(TwDbPath), config.TwDbPath);
+                config.TwStoryDataPath = Resolve(nameof(TwStoryDataPath), config.TwStoryDataPath, isDirectory: true);
+            }
 
             if (missing.Count > 0)
                 throw new InvalidOperationException(
@@ -77,15 +78,17 @@ namespace UmamusumeDeserializeDB5
         public static string MDB_TW_FILEPATH => Config.TwDbPath;
 
         public static Data JP = null!;
-        public static Data TW = null!;
-
-        public static bool IsTw => Config.UseTw;
+        private static Data? TW;
+        public static bool IsTw { get; private set; }
+        public Dictionary<string, string> LocalizedUmaNames { get; } = [];
+        public Dictionary<string, string> LocalizedSkillNames { get; } = [];
 
         public static void Initialize()
         {
             Config = DataConfig.Load();
             JP = new(MDB_JP_FILEPATH);
-            TW = Config.UseTw ? new(MDB_TW_FILEPATH) : null!;
+            TW = Config.UseTw ? new(MDB_TW_FILEPATH) : null;
+            IsTw = false;
         }
 
         public List<TextData> TextData;
@@ -112,7 +115,7 @@ namespace UmamusumeDeserializeDB5
             SQLiteConnection conn;
             try
             {
-                conn = new SQLiteConnection(new SQLiteConnectionStringBuilder { DataSource = mdbPath }.ToString());
+                conn = new SQLiteConnection(new SQLiteConnectionStringBuilder { DataSource = mdbPath, ReadOnly = true, FailIfMissing = true }.ToString());
                 conn.Open();
             }
             catch (Exception e)
@@ -380,22 +383,29 @@ namespace UmamusumeDeserializeDB5
         };
         public static void UseTw()
         {
-            /*IsTw = true;
-            foreach (var textData in TW.TextData.Where(x => x.category != 290 && x.category != 47)) // 不需要改技能进化的条件
+            if (TW is null)
+                throw new InvalidOperationException("未加载台服数据库");
+            IsTw = true;
+            var translations = TW.TextData.ToDictionary(x => (x.category, x.index), x => x.text);
+            foreach (var jp in JP.TextData)
             {
-                var jp = JP.TextData.FirstOrDefault(x => x.index == textData.index && x.category == textData.category);
-                jp?.text = textData.text;
+                if (!translations.TryGetValue((jp.category, jp.index), out var tw))
+                    continue;
+                if (jp.category == 75)
+                    JP.LocalizedUmaNames.TryAdd(jp.text, tw);
+                if (jp.category == 47)
+                    JP.LocalizedSkillNames.TryAdd(jp.text, tw);
+                // 技能进化条件仍按日文模板解析。
+                if (jp.category is not (290 or 47))
+                    jp.text = tw;
             }
 
             foreach (var idToName in TW.IdToName)
             {
                 JP.IdToName[idToName.Key] = idToName.Value;
             }
-            */
             JP.NameToId = JP.TextData.Where(x => x.index != 9100101 && x.index != 9101101).Where(x => (x.id == 4 && x.category == 4) || (x.id == 6 && x.category == 6) || (x.id == 75 && x.category == 75)).ToDictionary(x => x.text, x => x.index);
             JP.NameToId.Add("系统", 1000);
-
-           // NewEvents.STORY_DATA_PATH = @"F:\UmaAI\UMA-Unpack\story\story\data\";
         }
     }
     public struct SupportCardData

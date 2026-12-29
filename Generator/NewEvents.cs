@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -6,48 +6,29 @@ using UmamusumeResponseAnalyzer.Entities;
 
 namespace UmamusumeDeserializeDB5.Generator
 {
-    internal partial class NewEvents : GeneratorBase
+    internal partial class NewEvents(bool trainerIsMale) : GeneratorBase
     {
-        public static bool TrainerIsMale = true;
-        public static string STORY_DATA_PATH = Data.Config.StoryDataPath;
+        static string STORY_DATA_PATH => Data.IsTw ? Data.Config.TwStoryDataPath : Data.Config.StoryDataPath;
         readonly string SCENARIO_EVENT_PATH = Path.Combine(STORY_DATA_PATH, "40");
         readonly string CHARACTER_EVENT_PATH = Path.Combine(STORY_DATA_PATH, "50");
         readonly string SUPPORT_CARD_R_EVENT_PATH = Path.Combine(STORY_DATA_PATH, "80");
         readonly string SUPPORT_CARD_SR_EVENT_PATH = Path.Combine(STORY_DATA_PATH, "82");
         readonly string SUPPORT_CARD_SSR_EVENT_PATH = Path.Combine(STORY_DATA_PATH, "83");
         List<Story> oldStories = [];
-        Dictionary<string, string> localizedUmaNames = null!;
-        Dictionary<string, string> localizedSkillNames = null!;
         Dictionary<string, string> staticTranslation = JsonConvert.DeserializeObject<Dictionary<string, string>>("{\"ウマ娘の\":\"马娘的\",\"スピード\":\"速度\",\"スタミナ\":\"耐力\",\"パワー\":\"力量\",\"根性\":\"根性\",\"賢さ\":\"智力\",\"マイナススキル\":\"负面寄能\",\"スキル\":\"技能\",\"ヒント\":\"Hint \",\"やる気\":\"干劲\",\"の絆ゲージ\":\"的羁绊\",\"ステータス\":\"属性\",\"ランダムな\":\"随机\",\"つの\":\"项\",\"〜\":\"~\",\"練習上手\":\"擅长练习\",\"愛嬌\":\"惹人怜爱\",\"切れ者\":\"能人（概率获得）\",\"直前のトレーニング能力\":\"之前训练的属性\",\"直前のトレーニングに応じた\":\"之前训练的\",\"太り気味\":\"变胖\",\"練習ベタ\":\"不擅长练习\",\"夜ふかし気味\":\"熬夜\",\"バッドコンディションが治る\":\"治疗负面状态\",\"バッドコンディションが解消\":\"解除部分负面状态\",\"確率で\":\"概率\",\"なまけ癖\":\"摸鱼癖\",\"進行イベント打ち切り\":\"事件中断\",\"アタシに指図しないで！！！\":\"别对我指指点点！\",\"スターゲージ\":\"明星量表\",\"お出かけ不可になる\":\"不能外出\",\"とお出かけできる\":\"外出解锁\",\"ようになる\":\"\",\"ポジティブ思考\":\"正向思考\",\"ファン\":\"粉丝\",\"絆が一番低いサポートカード\":\"羁绊最低的支援卡\",\"全ての\":\"全部\",\"ランダム\":\"随机\",\"」の\":\"」的\"}")!;
         [GeneratedRegex(@"「(.*?)」")]
         private static partial Regex LocalizedLineRegex();
 
-        public async Task<List<Story>> Generate(List<Story> oldStories, List<Story> jpNewEvents = null!)
+        public async Task<List<Story>> Generate(List<Story> oldStories, List<Story>? jpNewEvents = null)
         {
-            if (localizedSkillNames == null || localizedUmaNames == null)
-            {
-                localizedUmaNames = [];
-                localizedSkillNames = [];
-                var jp = new Data(Data.MDB_JP_FILEPATH);
-                var tw = Data.IsTw ? new Data(Data.MDB_TW_FILEPATH) : null;
-                foreach (var i in jp.TextData.Where(x => x.category == 75))
-                {
-                    localizedUmaNames.Add(i.text, tw?.TextData.FirstOrDefault(x => x.category == 75 && x.index == i.index)?.text ?? i.text);
-                }
-                foreach (var i in jp.TextData.Where(x => x.category == 47))
-                {
-                    localizedSkillNames.TryAdd(i.text, tw?.TextData.FirstOrDefault(x => x.category == 47 && x.index == i.index)?.text ?? i.text);
-                }
-            }
             this.oldStories = oldStories;
             var a = Task.Run(() => qwq(SCENARIO_EVENT_PATH));
             var b = Task.Run(() => qwq(CHARACTER_EVENT_PATH));
             var c = Task.Run(() => qwq(SUPPORT_CARD_R_EVENT_PATH));
             var d = Task.Run(() => qwq(SUPPORT_CARD_SR_EVENT_PATH));
             var e = Task.Run(() => qwq(SUPPORT_CARD_SSR_EVENT_PATH));
-            Task.WaitAll(a, b, c, d, e);
+            await Task.WhenAll(a, b, c, d, e);
             var all = new List<Story>([.. a.Result, .. b.Result, .. c.Result, .. d.Result, .. e.Result]);
-            Save($"events{(TrainerIsMale ? "_male" : "_female")}", all);
 
             if (jpNewEvents != null)
             {
@@ -64,8 +45,9 @@ namespace UmamusumeDeserializeDB5.Generator
                         choice[0].FailedEffect = TranslateLine(choice[0].FailedEffect);
                     }
                 }
-                Save($"events{(TrainerIsMale ? "_male" : "_female")}", jpNewEventsDictionary.Values.ToList().OrderBy(x => x.Id));
+                all = jpNewEventsDictionary.Values.OrderBy(x => x.Id).ToList();
             }
+            Save(trainerIsMale ? "events_male" : "events_female", all);
             return all;
         }
         List<Story> qwq(string path)
@@ -145,7 +127,7 @@ namespace UmamusumeDeserializeDB5.Generator
                             {
                                 for (var j = 0; j < choiceGroup.Count(); j++)
                                 {
-                                    if (TrainerIsMale)
+                                    if (trainerIsMale)
                                     {
                                         newChoice.Option = choiceGroup.First().Text;
                                     }
@@ -196,14 +178,14 @@ namespace UmamusumeDeserializeDB5.Generator
         {
             s = s.Replace("◯", "○");
             if (!Data.IsTw) return s;
-            s = DictionaryReplace(s, localizedUmaNames); // 替换马娘名字
+            s = DictionaryReplace(s, Data.JP.LocalizedUmaNames);
                                                          // 技能名字
             foreach (var match in LocalizedLineRegex().Matches(s).Cast<Match>())
             {
                 if (match.Success)
                 {
                     var skillName = match.Groups[1].Value;
-                    if (localizedSkillNames.TryGetValue(skillName, out var value))
+                    if (Data.JP.LocalizedSkillNames.TryGetValue(skillName, out var value))
                         s = s.Replace(skillName, $"{value}");
                 }
             }

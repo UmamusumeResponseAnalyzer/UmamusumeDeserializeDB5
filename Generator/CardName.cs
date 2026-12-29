@@ -18,18 +18,6 @@ namespace UmamusumeDeserializeDB5.Generator
             list.Add(new(108, "ライトハロー"));
             list.Add(new(111, "都留岐涼花"));
 
-            try
-            {
-                if (Data.JP == null)
-                {
-                    throw new NullReferenceException("Data.JP is null");
-                }
-            }
-            catch (Exception e)
-            {
-                throw new NullReferenceException("Data.JP is null");
-            }
-
             list.AddRange(Data.JP.TextData.Where(x => x.id == 170).Select(x => new BaseName(x.index, x.text)));
             list.AddRange(Data.JP.SupportCardData.Select(x => new SupportCardName(x.id, Data.JP.TextData.First(y => y.category == 76 && y.index == x.id).text, x.command_id, x.chara_id)));
             list.AddRange(Data.JP.TextData.Where(x => x.id == 5).Select(x => new UmaName(x.index, x.text)));

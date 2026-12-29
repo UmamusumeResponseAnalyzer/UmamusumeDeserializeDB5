@@ -10,7 +10,22 @@ namespace UmamusumeDeserializeDB5
 {
     public static class UmamusumeDeserializeDB5
     {
-        public async static Task Main(string[] args)
+        public static async Task<int> Main(string[] args)
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            try
+            {
+                await Generate(args);
+                return 0;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine(e);
+                return 1;
+            }
+        }
+
+        private static async Task Generate(string[] args)
         {
             if (args.Length == 3 && args[0] == "--skill-planning")
             {
@@ -19,37 +34,14 @@ namespace UmamusumeDeserializeDB5
             }
             if (args.Length >= 1 && args[0] == "--ebot")
             {
-                // 只抓 Ebot 站点数据包，不依赖 master.mdb；便于单独调试
-                Console.OutputEncoding = Encoding.UTF8;
-                try
-                {
-                    // 只抓 Ebot，不要求 master.mdb / 剧本数据就位
-                    Data.Config = DataConfig.Load(validatePaths: false);
-                }
-                catch (Exception e)
-                {
-                    AnsiConsole.MarkupLine($"[red]{e.Message}[/]");
-                    Environment.ExitCode = 1;
-                    return;
-                }
+                Data.Config = DataConfig.Load(validatePaths: false);
                 var target = args.Length >= 2 ? Path.GetFullPath(args[1]) : Path.GetFullPath("./output/ja-JP");
-                var built = await EbotData.GenerateAsync(target);
-                Environment.ExitCode = built ? 0 : 1;
+                if (!await EbotData.GenerateAsync(target))
+                    throw new InvalidOperationException("Ebot 数据包未生成");
                 return;
             }
-            var sw = new Stopwatch();
-            sw.Start();
-            Console.OutputEncoding = Encoding.UTF8;
-
-            try
-            {
-                Data.Initialize();
-            }
-            catch (Exception e)
-            {
-                AnsiConsole.MarkupLine($"[red]{e.Message}[/]");
-                return;
-            }
+            var sw = Stopwatch.StartNew();
+            Data.Initialize();
 
             Directory.CreateDirectory("./output/ja-JP/");
             // Ebot 数据包与 master.mdb 无关，先抓好写进 ja-JP，后面打 zip 时一并收走
@@ -57,9 +49,8 @@ namespace UmamusumeDeserializeDB5
             Directory.SetCurrentDirectory("./output/ja-JP/");
             new CardName().Generate();
             var stories = new Events().Generate();
-            var jpMaleEvents = await new NewEvents().Generate(stories);
-            NewEvents.TrainerIsMale = !NewEvents.TrainerIsMale;
-            var jpFemaleEvents = await new NewEvents().Generate(stories);
+            var jpMaleEvents = await new NewEvents(trainerIsMale: true).Generate(stories);
+            var jpFemaleEvents = await new NewEvents(trainerIsMale: false).Generate(stories);
             new SkillDataMgr().Generate();
             SkillPlanningDataGenerator.Generate(Data.MDB_JP_FILEPATH, Directory.GetCurrentDirectory());
             new ClimaxItems().Generate();
@@ -80,7 +71,7 @@ namespace UmamusumeDeserializeDB5
                 File.WriteAllBytes(@$"../日版数据v{DateTime.Now:yyMMddHHmmss}.zip", ms.ToArray());
             }
 
-            if (Data.IsTw)
+            if (Data.Config.UseTw)
             {
                 Directory.CreateDirectory("../../output/zh-TW/");
                 Directory.SetCurrentDirectory("../../output/zh-TW/");
@@ -93,10 +84,10 @@ namespace UmamusumeDeserializeDB5
                 }
                 Data.UseTw();
                 new CardName().Generate();
-                await new NewEvents().Generate(stories, jpMaleEvents);
-                NewEvents.TrainerIsMale = !NewEvents.TrainerIsMale;
-                await new NewEvents().Generate(stories, jpFemaleEvents);
+                await new NewEvents(trainerIsMale: true).Generate(stories, jpMaleEvents);
+                await new NewEvents(trainerIsMale: false).Generate(stories, jpFemaleEvents);
                 new SkillDataMgr().Generate();
+                SkillPlanningDataGenerator.Generate(Data.MDB_TW_FILEPATH, Directory.GetCurrentDirectory());
                 new ClimaxItems().Generate();
                 new TalentSkillSet().Generate();
                 new FactorIds().Generate();
